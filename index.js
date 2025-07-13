@@ -58,6 +58,16 @@ const verifyJWT = (req, res, next) => {
   });
 };
 
+app.post("/logout", (req, res) => {
+  res
+    .clearCookie("token", {
+      httpOnly: true,
+      secure: true, // make sure same as when you set it
+      sameSite: "None", // same config
+    })
+    .send({ success: true, message: "Logged out" });
+});
+
 //API start
 const uri = process.env.MONGO_URL;
 
@@ -74,10 +84,109 @@ async function run() {
     const db = client.db("thinkHubDB");
     const postsCollection = db.collection("posts");
     const usersCollection = db.collection("users");
-    // now you can use these in your routes above
-    app.get('/',(req,res)=>{
-        res.send('ThinkHub server is thinking')
-    })
+    const announcementsCollection = db.collection("announcements");
+
+    // get /posts?page=1&limit=5&sort=popular [public and private]
+    app.get("/posts", async (req, res) => {
+      try {
+        const page = parseInt(req.query.page) || 1;
+        const limit = parseInt(req.query.limit) || 5;
+        const sortType = req.query.sort || "recent";
+
+        const skip = (page - 1) * limit;
+
+        let sortOption = {};
+
+        if (sortType === "popular") {
+          // Sort by upVote - downVote
+          sortOption = { score: -1 };
+        } else {
+          // Default: recent posts
+          sortOption = { createdAt: -1 };
+        }
+
+        // Compute score dynamically during query using aggregation
+        const pipeline = [
+          {
+            $addFields: {
+              score: { $subtract: ["$upVote", "$downVote"] },
+            },
+          },
+          {
+            $sort: sortOption,
+          },
+          {
+            $skip: skip,
+          },
+          {
+            $limit: limit,
+          },
+        ];
+
+        const postsCursor = postsCollection.aggregate(pipeline);
+        const posts = await postsCursor.toArray();
+
+        const total = await postsCollection.countDocuments();
+
+        res.send({ posts, total });
+      } catch (err) {
+        console.error(err);
+        res.status(500).send({ error: "Failed to fetch posts" });
+      }
+    });
+
+    // GET tags - Return top tags [Public api]
+    app.get("/tags", async (req, res) => {
+      try {
+        const pipeline = [
+          { $unwind: "$tags" },
+          { $group: { _id: "$tags", count: { $sum: 1 } } },
+          { $sort: { count: -1 } },
+          { $limit: 10 },
+        ];
+
+        const tags = await postsCollection.aggregate(pipeline).toArray();
+        res.send(tags);
+      } catch (error) {
+        res.status(500).send({ error: "Failed to fetch tags" });
+      }
+    });
+
+    //get tags on search [public api]
+    app.get("/posts/search", async (req, res) => {
+      const { tag } = req.query;
+      if (!tag) {
+        return res.send({ posts: [], total: 0 });
+      }
+
+      const posts = await postsCollection
+        .find({ tags: { $in: [tag] } })
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      const total = posts.length; // <-- important
+
+      res.send({ posts, total });
+    });
+
+    app.get("/announcements", async (req, res) => {
+      try {
+        const announcements = await db
+          .collection("announcements")
+          .find({})
+          .sort({ createdAt: -1 })
+          .toArray();
+
+        res.send({ announcements });
+      } catch (error) {
+        res.status(500).send({ error: "Failed to fetch announcements" });
+      }
+    });
+
+    //server starter api
+    app.get("/", (req, res) => {
+      res.send("ThinkHub server is thinking");
+    });
 
     app.listen(port, () => console.log(`Server running on port ${port}`));
   } catch (err) {
