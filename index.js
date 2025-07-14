@@ -2,7 +2,7 @@ require("dotenv").config();
 const express = require("express");
 const cookieParser = require("cookie-parser");
 const cors = require("cors");
-const { MongoClient, ServerApiVersion } = require("mongodb");
+const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 const admin = require("firebase-admin");
 const jwt = require("jsonwebtoken");
 const app = express();
@@ -58,6 +58,14 @@ const verifyJWT = (req, res, next) => {
   });
 };
 
+const verifyAdmin = async (req, res, next) => {
+  const email = req.user.email;
+  const user = await usersCollection.findOne({ email });
+  if (user?.role !== "admin")
+    return res.status(403).send({ error: "Forbidden" });
+  next();
+};
+
 app.post("/logout", (req, res) => {
   res
     .clearCookie("token", {
@@ -85,6 +93,7 @@ async function run() {
     const postsCollection = db.collection("posts");
     const usersCollection = db.collection("users");
     const announcementsCollection = db.collection("announcements");
+    const commentsCollection = db.collection("comments");
 
     // get /posts?page=1&limit=5&sort=popular [public and private]
     app.get("/posts", async (req, res) => {
@@ -169,6 +178,53 @@ async function run() {
       res.send({ posts, total });
     });
 
+    //get post details api.
+    app.get("/posts/:id", async (req, res) => {
+      try {
+        const id = req.params.id;
+        const post = await postsCollection.findOne({ _id: new ObjectId(id) });
+
+        if (!post) return res.status(404).send({ message: "Post not found" });
+
+        res.send(post);
+      } catch (error) {
+        res.status(500).send({ message: "Error fetching post" });
+      }
+    });
+
+    //add post on db
+    app.post("/posts", verifyJWT, async (req, res) => {
+      const post = req.body;
+      post.createdAt = new Date();
+      post.upVote = 0;
+      post.downVote = 0;
+      try {
+        const result = await postsCollection.insertOne(post);
+        res.send(result);
+      } catch (err) {
+        res.status(500).send({ error: "Post creation failed" });
+      }
+    });
+
+    //update after giving a vote on post
+    app.patch("/posts/:id/vote", verifyJWT, async (req, res) => {
+      const { voteType } = req.body;
+      const { id } = req.params;
+
+      const update =
+        voteType === "up" ? { $inc: { upVote: 1 } } : { $inc: { downVote: 1 } };
+
+      try {
+        const result = await postsCollection.updateOne(
+          { _id: new ObjectId(id) },
+          update
+        );
+        res.send(result);
+      } catch (err) {
+        res.status(500).send({ error: "Vote failed" });
+      }
+    });
+
     app.get("/announcements", async (req, res) => {
       try {
         const announcements = await db
@@ -180,6 +236,78 @@ async function run() {
         res.send({ announcements });
       } catch (error) {
         res.status(500).send({ error: "Failed to fetch announcements" });
+      }
+    });
+
+    //get logged in user.
+    app.get("/users/:email", async (req, res) => {
+      try {
+        const user = await usersCollection.findOne({ email: req.params.email });
+        res.send(user);
+      } catch (err) {
+        res.status(500).send({ error: "User not found" });
+      }
+    });
+
+    //add user on db
+    app.post("/users", async (req, res) => {
+      const user = req.body;
+      try {
+        const existingUser = await usersCollection.findOne({
+          email: user.email,
+        });
+        if (!existingUser) {
+          const result = await usersCollection.insertOne(user);
+          res.send(result);
+        } else {
+          res.send({ message: "User already exists" });
+        }
+      } catch (err) {
+        res.status(500).send({ error: "User creation failed" });
+      }
+    });
+
+    //get comments
+    app.get("/posts/:id/comments", async (req, res) => {
+      const postId = req.params.id;
+
+      try {
+        const comments = await commentsCollection
+          .find({ postId }) 
+          .sort({ createdAt: -1 })
+          .toArray();
+
+        res.send(comments);
+      } catch (err) {
+        console.error("Error fetching comments:", err);
+        res.status(500).send({ error: "Failed to fetch comments" });
+      }
+    });
+
+    //add comments on db
+    app.post("/posts/:id/comments", verifyJWT, async (req, res) => {
+      const { text, userName, userImage } = req.body;
+      const postId = req.params.id;
+
+      if (!text || !userName || !userImage) {
+        return res.status(400).send({ error: "Missing comment data" });
+      }
+
+      const comment = {
+        postId,
+        text,
+        createdAt: new Date(),
+        userEmail: req.user.email,
+        userName,
+        userImage,
+      };
+
+      try {
+        const result = await commentsCollection.insertOne(comment);
+        res.send(result);
+      } catch (err) {
+        console.error("Error inserting comment:", err);
+        res.status(500).send({ error: "Failed to add comment" });
       }
     });
 
