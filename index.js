@@ -192,16 +192,102 @@ async function run() {
       }
     });
 
+    app.get("/posts/user/:email", verifyJWT, async (req, res) => {
+      try {
+        const email = req.params.email;
+        const page = parseInt(req.query.page) || 1;
+        const limit = parseInt(req.query.limit) || 5;
+        const sortType = req.query.sort || "recent";
+
+        const skip = (page - 1) * limit;
+
+        let sortOption = {};
+        if (sortType === "popular") {
+          sortOption = { score: -1 };
+        } else {
+          sortOption = { createdAt: -1 };
+        }
+
+        const pipeline = [
+          { $match: { authorEmail: email } },
+          {
+            $addFields: {
+              score: { $subtract: ["$upVote", "$downVote"] },
+            },
+          },
+          {
+            $lookup: {
+              from: "comments",
+              let: { postId: { $toString: "$_id" } }, 
+              pipeline: [
+                { $match: { $expr: { $eq: ["$postId", "$$postId"] } } },
+              ],
+              as: "commentsList",
+            },
+          },
+          {
+            $addFields: {
+              commentsCount: { $size: "$commentsList" },
+            },
+          },
+          {
+            $project: {
+              commentsList: 0,
+            },
+          },
+          { $sort: sortOption },
+          { $skip: skip },
+          { $limit: limit },
+        ];
+
+        const posts = await postsCollection.aggregate(pipeline).toArray();
+        const total = await postsCollection.countDocuments({
+          authorEmail: email,
+        });
+
+        res.send({ posts, total });
+      } catch (err) {
+        console.error(err);
+        res.status(500).send({ error: "Failed to fetch user posts" });
+      }
+    });
+
     //add post on db
     app.post("/posts", verifyJWT, async (req, res) => {
       const post = req.body;
-      post.createdAt = new Date();
-      post.upVote = 0;
-      post.downVote = 0;
+      const userEmail = req.user?.email;
+
       try {
+        // 1. Find the user by email
+        const user = await usersCollection.findOne({ email: userEmail });
+
+        if (!user) {
+          return res.status(404).send({ error: "User not found" });
+        }
+
+        // 2. Count how many posts the user already created
+        const userPostCount = await postsCollection.countDocuments({
+          authorEmail: userEmail,
+        });
+
+        // 3. Enforce membership post limit
+        if (user.membership === "bronze" && userPostCount >= 5) {
+          return res
+            .status(403)
+            .send({ error: "Bronze members can only create up to 5 posts" });
+        }
+
+        // 4. Add post fields
+        post.createdAt = new Date();
+        post.upVote = 0;
+        post.downVote = 0;
+        post.authorEmail = userEmail; 
+
+        // 5. Save the post
         const result = await postsCollection.insertOne(post);
         res.send(result);
       } catch (err) {
+        console.error("Post creation error:", err);
         res.status(500).send({ error: "Post creation failed" });
       }
     });
@@ -354,6 +440,28 @@ async function run() {
       }
     });
 
+    //  GET role by email
+    app.get("/users/:email/role", verifyJWT, async (req, res) => {
+      const email = req.params.email;
+
+      //verify the requesting user is the same
+      if (email !== req.user.email) {
+        return res.status(403).send({ error: "Forbidden" });
+      }
+
+      try {
+        const user = await usersCollection.findOne({ email });
+        if (!user) {
+          return res.status(404).send({ error: "User not found" });
+        }
+
+        res.send({ role: user.role });
+      } catch (error) {
+        console.error("Failed to fetch user role:", error);
+        res.status(500).send({ error: "Failed to fetch user role" });
+      }
+    });
+
     //add user on db
     app.post("/users", async (req, res) => {
       const { name, email, photoURL } = req.body;
@@ -374,19 +482,35 @@ async function run() {
           email,
           photoURL,
           role: "user",
-          isMember: false,
+          membership: "bronze",
+          isMember: true,
           createdAt: new Date(),
         };
 
         const result = await usersCollection.insertOne(newUser);
         res.send(result);
       } catch (err) {
-        // Handle duplicate key error (Mongo will throw it if unique index works)
         if (err.code === 11000) {
           return res.send({ message: "User already exists" });
         }
         console.error("User save failed:", err);
         res.status(500).send({ error: "Failed to save user" });
+      }
+    });
+
+    //add about data in the users collection
+    app.patch("/users/:email", verifyJWT, async (req, res) => {
+      const { aboutMe } = req.body;
+      const email = req.params.email;
+
+      try {
+        const result = await usersCollection.updateOne(
+          { email },
+          { $set: { aboutMe } }
+        );
+        res.send(result);
+      } catch (err) {
+        res.status(500).send({ error: "Failed to update About Me" });
       }
     });
 
