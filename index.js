@@ -208,62 +208,81 @@ async function run() {
 
     //update after giving a vote on post
     app.patch("/posts/:id/vote", verifyJWT, async (req, res) => {
-      const { voteType } = req.body;
-      const { id } = req.params;
-
-      const update =
-        voteType === "up" ? { $inc: { upVote: 1 } } : { $inc: { downVote: 1 } };
+      const postId = req.params.id;
+      const { voteType } = req.body; // 'up' or 'down'
+      const userEmail = req.user.email;
 
       try {
-        const result = await postsCollection.updateOne(
-          { _id: new ObjectId(id) },
-          update
-        );
-        res.send(result);
-      } catch (err) {
-        res.status(500).send({ error: "Vote failed" });
-      }
-    });
-
-    app.get("/announcements", async (req, res) => {
-      try {
-        const announcements = await db
-          .collection("announcements")
-          .find({})
-          .sort({ createdAt: -1 })
-          .toArray();
-
-        res.send({ announcements });
-      } catch (error) {
-        res.status(500).send({ error: "Failed to fetch announcements" });
-      }
-    });
-
-    //get logged in user.
-    app.get("/users/:email", async (req, res) => {
-      try {
-        const user = await usersCollection.findOne({ email: req.params.email });
-        res.send(user);
-      } catch (err) {
-        res.status(500).send({ error: "User not found" });
-      }
-    });
-
-    //add user on db
-    app.post("/users", async (req, res) => {
-      const user = req.body;
-      try {
-        const existingUser = await usersCollection.findOne({
-          email: user.email,
+        const post = await postsCollection.findOne({
+          _id: new ObjectId(postId),
         });
-        if (!existingUser) {
-          const result = await usersCollection.insertOne(user);
-          res.send(result);
-        } else {
-          res.send({ message: "User already exists" });
+        if (!post) return res.status(404).send({ error: "Post not found" });
+
+        const isUpVoter = post.upVoters?.includes(userEmail);
+        const isDownVoter = post.downVoters?.includes(userEmail);
+
+        // Undo upvote
+        if (voteType === "up" && isUpVoter) {
+          await postsCollection.updateOne(
+            { _id: new ObjectId(postId) },
+            {
+              $inc: { upVote: -1 },
+              $pull: { upVoters: userEmail },
+            }
+          );
+          return res.send({ message: "Upvote removed" });
         }
+
+        // Undo downvote
+        if (voteType === "down" && isDownVoter) {
+          await postsCollection.updateOne(
+            { _id: new ObjectId(postId) },
+            {
+              $inc: { downVote: -1 },
+              $pull: { downVoters: userEmail },
+            }
+          );
+          return res.send({ message: "Downvote removed" });
+        }
+
+        // Switch from down to up
+        if (voteType === "up" && isDownVoter) {
+          await postsCollection.updateOne(
+            { _id: new ObjectId(postId) },
+            {
+              $inc: { upVote: 1, downVote: -1 },
+              $push: { upVoters: userEmail },
+              $pull: { downVoters: userEmail },
+            }
+          );
+          return res.send({ message: "Switched to upvote" });
+        }
+
+        // Switch from up to down
+        if (voteType === "down" && isUpVoter) {
+          await postsCollection.updateOne(
+            { _id: new ObjectId(postId) },
+            {
+              $inc: { downVote: 1, upVote: -1 },
+              $push: { downVoters: userEmail },
+              $pull: { upVoters: userEmail },
+            }
+          );
+          return res.send({ message: "Switched to downvote" });
+        }
+
+        // First time vote
+        const update =
+          voteType === "up"
+            ? { $inc: { upVote: 1 }, $push: { upVoters: userEmail } }
+            : { $inc: { downVote: 1 }, $push: { downVoters: userEmail } };
+
+        await postsCollection.updateOne({ _id: new ObjectId(postId) }, update);
+
+        res.send({ message: "Vote added" });
       } catch (err) {
-        res.status(500).send({ error: "User creation failed" });
+        console.error(err);
+        res.status(500).send({ error: "Vote failed" });
       }
     });
 
@@ -273,7 +292,7 @@ async function run() {
 
       try {
         const comments = await commentsCollection
-          .find({ postId }) 
+          .find({ postId })
           .sort({ createdAt: -1 })
           .toArray();
 
@@ -308,6 +327,66 @@ async function run() {
       } catch (err) {
         console.error("Error inserting comment:", err);
         res.status(500).send({ error: "Failed to add comment" });
+      }
+    });
+
+    app.get("/announcements", async (req, res) => {
+      try {
+        const announcements = await db
+          .collection("announcements")
+          .find({})
+          .sort({ createdAt: -1 })
+          .toArray();
+
+        res.send({ announcements });
+      } catch (error) {
+        res.status(500).send({ error: "Failed to fetch announcements" });
+      }
+    });
+
+    //get logged in user.
+    app.get("/users/:email", async (req, res) => {
+      try {
+        const user = await usersCollection.findOne({ email: req.params.email });
+        res.send(user);
+      } catch (err) {
+        res.status(500).send({ error: "User not found" });
+      }
+    });
+
+    //add user on db
+    app.post("/users", async (req, res) => {
+      const { name, email, photoURL } = req.body;
+
+      if (!email) {
+        return res.status(400).send({ error: "Email is required" });
+      }
+
+      try {
+        const existingUser = await usersCollection.findOne({ email });
+
+        if (existingUser) {
+          return res.send({ message: "User already exists" });
+        }
+
+        const newUser = {
+          name,
+          email,
+          photoURL,
+          role: "user",
+          isMember: false,
+          createdAt: new Date(),
+        };
+
+        const result = await usersCollection.insertOne(newUser);
+        res.send(result);
+      } catch (err) {
+        // Handle duplicate key error (Mongo will throw it if unique index works)
+        if (err.code === 11000) {
+          return res.send({ message: "User already exists" });
+        }
+        console.error("User save failed:", err);
+        res.status(500).send({ error: "Failed to save user" });
       }
     });
 
