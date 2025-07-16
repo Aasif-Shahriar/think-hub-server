@@ -8,7 +8,7 @@ const jwt = require("jsonwebtoken");
 const app = express();
 const port = process.env.PORT || 5000;
 
-//middleware
+// middleware
 app.use(
   cors({
     origin: ["http://localhost:5173"],
@@ -18,12 +18,46 @@ app.use(
 app.use(cookieParser());
 app.use(express.json());
 
+// Firebase Admin setup
 const serviceAccount = require("./firebase-adminsdk.json");
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
 });
 
+let usersCollection;
+let postsCollection;
+let announcementsCollection;
+let commentsCollection;
+let reportsCollection;
+let tagsCollection;
+
+// JWT verification middleware
+const verifyJWT = (req, res, next) => {
+  const token = req.cookies?.token;
+  if (!token) return res.status(401).send({ error: "Unauthorized" });
+
+  jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
+    if (err) return res.status(403).send({ error: "Forbidden" });
+    req.user = decoded;
+    next();
+  });
+};
+
+const verifyAdmin = async (req, res, next) => {
+  const email = req.user.email;
+  try {
+    const user = await usersCollection.findOne({ email });
+    if (user?.role !== "admin")
+      return res.status(403).send({ error: "Forbidden" });
+    next();
+  } catch (err) {
+    console.error("verifyAdmin error:", err);
+    res.status(500).send({ error: "Server error in admin verification" });
+  }
+};
+
+// POST /jwt route
 app.post("/jwt", async (req, res) => {
   const { firebaseToken } = req.body;
 
@@ -38,8 +72,8 @@ app.post("/jwt", async (req, res) => {
     res
       .cookie("token", token, {
         httpOnly: true,
-        secure: false, // set to true in production
-        sameSite: "Lax", // set to Lax or None depending on frontend hosting
+        secure: false, // Change to true in production with HTTPS
+        sameSite: "Lax",
       })
       .send({ success: true });
   } catch (error) {
@@ -47,36 +81,18 @@ app.post("/jwt", async (req, res) => {
   }
 });
 
-const verifyJWT = (req, res, next) => {
-  const token = req.cookies?.token;
-  if (!token) return res.status(401).send({ error: "Unauthorized" });
-
-  jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
-    if (err) return res.status(403).send({ error: "Forbidden" });
-    req.user = decoded;
-    next();
-  });
-};
-
-const verifyAdmin = async (req, res, next) => {
-  const email = req.user.email;
-  const user = await usersCollection.findOne({ email });
-  if (user?.role !== "admin")
-    return res.status(403).send({ error: "Forbidden" });
-  next();
-};
-
+// POST /logout
 app.post("/logout", (req, res) => {
   res
     .clearCookie("token", {
       httpOnly: true,
-      secure: true, // make sure same as when you set it
-      sameSite: "None", // same config
+      secure: true, // Same as when set
+      sameSite: "None",
     })
     .send({ success: true, message: "Logged out" });
 });
 
-//API start
+// MongoDB connection
 const uri = process.env.MONGO_URL;
 
 const client = new MongoClient(uri, {
@@ -87,14 +103,17 @@ const client = new MongoClient(uri, {
   },
 });
 
+// Connect DB and start server
 async function run() {
   try {
     const db = client.db("thinkHubDB");
-    const postsCollection = db.collection("posts");
-    const usersCollection = db.collection("users");
-    const announcementsCollection = db.collection("announcements");
-    const commentsCollection = db.collection("comments");
-    const reportsCollection = db.collection("reports");
+
+    postsCollection = db.collection("posts");
+    usersCollection = db.collection("users");
+    announcementsCollection = db.collection("announcements");
+    commentsCollection = db.collection("comments");
+    reportsCollection = db.collection("reports");
+    tagsCollection = db.collection("tags");
 
     // get /posts?page=1&limit=5&sort=popular [public and private]
     app.get("/posts", async (req, res) => {
@@ -146,7 +165,7 @@ async function run() {
     });
 
     // GET tags - Return top tags [Public api]
-    app.get("/tags", async (req, res) => {
+    app.get("/tags/popular", async (req, res) => {
       try {
         const pipeline = [
           { $unwind: "$tags" },
@@ -454,6 +473,8 @@ async function run() {
       }
     });
 
+    
+
     //get logged in user.
     app.get("/users/:email", async (req, res) => {
       try {
@@ -540,7 +561,7 @@ async function run() {
 
     app.post("/reports", verifyJWT, async (req, res) => {
       const { commentId, feedback } = req.body;
-      const userEmail = req.user.email; 
+      const userEmail = req.user.email;
 
       if (!commentId || !feedback) {
         return res.status(400).send({ error: "Missing commentId or feedback" });
@@ -573,14 +594,65 @@ async function run() {
       }
     });
 
-    //server starter api
+    app.get("/tags", async (req, res) => {
+      try {
+        const tags = await db.collection("tags").find({}).toArray();
+        res.send(tags);
+      } catch (error) {
+        res.status(500).send({ error: "Failed to fetch tags" });
+      }
+    });
+
+    app.post("/tags", verifyJWT, verifyAdmin, async (req, res) => {
+      const { name } = req.body;
+
+      if (!name || typeof name !== "string") {
+        return res.status(400).send({ error: "Invalid tag name" });
+      }
+
+      try {
+        const existing = await tagsCollection.findOne({
+          name: { $regex: `^${name}$`, $options: "i" },
+        });
+
+        if (existing) {
+          return res.status(409).send({ message: "Tag already exists" });
+        }
+
+        const result = await tagsCollection.insertOne({
+          name: name.trim(),
+          createdAt: new Date(),
+        });
+
+        res.send({ success: true, insertedId: result.insertedId });
+      } catch (err) {
+        console.error("Failed to create tag:", err);
+        res.status(500).send({ error: "Failed to create tag" });
+      }
+    });
+
+    // Get admin stats
+    app.get("/admin/stats", verifyJWT, verifyAdmin, async (req, res) => {
+      try {
+        const totalUsers = await usersCollection.countDocuments();
+        const totalPosts = await postsCollection.countDocuments();
+        const totalComments = await commentsCollection.countDocuments();
+
+        res.send({ totalUsers, totalPosts, totalComments });
+      } catch (err) {
+        res.status(500).send({ error: "Failed to fetch admin stats" });
+      }
+    });
+
+    // Base route
     app.get("/", (req, res) => {
       res.send("ThinkHub server is thinking");
     });
 
+    // Start the server
     app.listen(port, () => console.log(`Server running on port ${port}`));
   } catch (err) {
-    console.error(err);
+    console.error("Error connecting to MongoDB:", err);
   }
 }
 
