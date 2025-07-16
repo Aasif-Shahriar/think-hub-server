@@ -94,6 +94,7 @@ async function run() {
     const usersCollection = db.collection("users");
     const announcementsCollection = db.collection("announcements");
     const commentsCollection = db.collection("comments");
+    const reportsCollection = db.collection("reports");
 
     // get /posts?page=1&limit=5&sort=popular [public and private]
     app.get("/posts", async (req, res) => {
@@ -218,7 +219,7 @@ async function run() {
           {
             $lookup: {
               from: "comments",
-              let: { postId: { $toString: "$_id" } }, 
+              let: { postId: { $toString: "$_id" } },
               pipeline: [
                 { $match: { $expr: { $eq: ["$postId", "$$postId"] } } },
               ],
@@ -281,7 +282,7 @@ async function run() {
         post.createdAt = new Date();
         post.upVote = 0;
         post.downVote = 0;
-        post.authorEmail = userEmail; 
+        post.authorEmail = userEmail;
 
         // 5. Save the post
         const result = await postsCollection.insertOne(post);
@@ -369,6 +370,29 @@ async function run() {
       } catch (err) {
         console.error(err);
         res.status(500).send({ error: "Vote failed" });
+      }
+    });
+
+    //delete a post
+    app.delete("/posts/:id", verifyJWT, async (req, res) => {
+      const postId = req.params.id;
+
+      try {
+        const result = await postsCollection.deleteOne({
+          _id: new ObjectId(postId),
+        });
+
+        if (result.deletedCount === 0) {
+          return res.status(404).send({ error: "Post not found" });
+        }
+
+        res.send({
+          message: "Post deleted successfully",
+          deletedCount: result.deletedCount,
+        });
+      } catch (err) {
+        console.error("Delete error:", err);
+        res.status(500).send({ error: "Failed to delete post" });
       }
     });
 
@@ -511,6 +535,41 @@ async function run() {
         res.send(result);
       } catch (err) {
         res.status(500).send({ error: "Failed to update About Me" });
+      }
+    });
+
+    app.post("/reports", verifyJWT, async (req, res) => {
+      const { commentId, feedback } = req.body;
+      const userEmail = req.user.email; 
+
+      if (!commentId || !feedback) {
+        return res.status(400).send({ error: "Missing commentId or feedback" });
+      }
+
+      try {
+        const existingReport = await reportsCollection.findOne({
+          commentId,
+          reportedBy: userEmail,
+        });
+
+        if (existingReport) {
+          return res
+            .status(409)
+            .send({ message: "You have already reported this comment." });
+        }
+
+        const report = {
+          commentId,
+          feedback,
+          reportedBy: userEmail,
+          reportedAt: new Date(),
+        };
+
+        const result = await reportsCollection.insertOne(report);
+        res.send(result);
+      } catch (err) {
+        console.error("Error saving report:", err);
+        res.status(500).send({ error: "Failed to report comment" });
       }
     });
 
