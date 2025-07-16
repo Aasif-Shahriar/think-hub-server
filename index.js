@@ -473,7 +473,27 @@ async function run() {
       }
     });
 
-    
+    // GET /users?search=asif
+    app.get("/users", verifyJWT, verifyAdmin, async (req, res) => {
+      const search = req.query.search || "";
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+
+      const query = search ? { name: { $regex: search, $options: "i" } } : {};
+
+      try {
+        const total = await usersCollection.countDocuments(query);
+        const users = await usersCollection
+          .find(query)
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .toArray();
+
+        res.send({ users, total });
+      } catch (err) {
+        res.status(500).send({ error: "Failed to fetch users" });
+      }
+    });
 
     //get logged in user.
     app.get("/users/:email", async (req, res) => {
@@ -559,6 +579,27 @@ async function run() {
       }
     });
 
+    // PATCH /users/:email/role
+    app.patch(
+      "/users/:email/role",
+      verifyJWT,
+      verifyAdmin,
+      async (req, res) => {
+        const email = req.params.email;
+        const { role } = req.body;
+
+        try {
+          const result = await usersCollection.updateOne(
+            { email },
+            { $set: { role } }
+          );
+          res.send({ message: "Role updated", result });
+        } catch (err) {
+          res.status(500).send({ error: "Failed to update role" });
+        }
+      }
+    );
+    
     app.post("/reports", verifyJWT, async (req, res) => {
       const { commentId, feedback } = req.body;
       const userEmail = req.user.email;
