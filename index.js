@@ -50,6 +50,8 @@ const verifyAdmin = async (req, res, next) => {
     const user = await usersCollection.findOne({ email });
     if (user?.role !== "admin")
       return res.status(403).send({ error: "Forbidden" });
+    console.log("User email in verifyAdmin:", email);
+    console.log("User role in verifyAdmin:", user?.role);
     next();
   } catch (err) {
     console.error("verifyAdmin error:", err);
@@ -459,6 +461,22 @@ async function run() {
       }
     });
 
+    app.delete("/comments/:id", verifyJWT, verifyAdmin, async (req, res) => {
+      const commentId = req.params.id;
+      try {
+        const result = await commentsCollection.deleteOne({
+          _id: new ObjectId(commentId),
+        });
+        if (result.deletedCount === 0) {
+          return res.status(404).send({ error: "Comment not found" });
+        }
+        res.send({ message: "Comment deleted successfully" });
+      } catch (err) {
+        console.error("Error deleting comment:", err);
+        res.status(500).send({ error: "Failed to delete comment" });
+      }
+    });
+
     app.get("/announcements", async (req, res) => {
       try {
         const announcements = await db
@@ -599,7 +617,59 @@ async function run() {
         }
       }
     );
-    
+
+    // Get all reports with comment & post info
+    app.get("/reports", verifyJWT, verifyAdmin, async (req, res) => {
+      try {
+        const page = parseInt(req.query.page) || 1;
+        const limit = parseInt(req.query.limit) || 5;
+        const skip = (page - 1) * limit;
+
+        const total = await reportsCollection.countDocuments();
+
+        const reports = await reportsCollection
+          .aggregate([
+            { $sort: { reportedAt: -1 } },
+            { $skip: skip },
+            { $limit: limit },
+            {
+              $addFields: {
+                commentObjectId: { $toObjectId: "$commentId" },
+              },
+            },
+            {
+              $lookup: {
+                from: "comments",
+                localField: "commentObjectId",
+                foreignField: "_id",
+                as: "commentDetails",
+              },
+            },
+            { $unwind: "$commentDetails" },
+            {
+              $project: {
+                _id: 1,
+                feedback: 1,
+                reportedBy: 1,
+                reportedAt: 1,
+                commentId: "$commentDetails._id",
+                commentText: "$commentDetails.text",
+                postId: "$commentDetails.postId",
+                commentAuthorName: "$commentDetails.userName",
+                commentAuthorEmail: "$commentDetails.userEmail",
+                commentAuthorImage: "$commentDetails.userImage",
+              },
+            },
+          ])
+          .toArray();
+
+        res.send({ reports, total });
+      } catch (err) {
+        console.error("Error fetching reports:", err);
+        res.status(500).send({ error: "Failed to load reports" });
+      }
+    });
+
     app.post("/reports", verifyJWT, async (req, res) => {
       const { commentId, feedback } = req.body;
       const userEmail = req.user.email;
@@ -635,7 +705,24 @@ async function run() {
       }
     });
 
-    app.get("/tags", async (req, res) => {
+    app.delete("/reports/:id", verifyJWT, verifyAdmin, async (req, res) => {
+      const reportId = req.params.id;
+
+      try {
+        const result = await reportsCollection.deleteOne({
+          _id: new ObjectId(reportId),
+        });
+        if (result.deletedCount === 0) {
+          return res.status(404).send({ message: "Report not found" });
+        }
+        res.send({ success: true, message: "Report dismissed successfully" });
+      } catch (err) {
+        console.error("Error dismissing report:", err);
+        res.status(500).send({ error: "Failed to dismiss report" });
+      }
+    });
+
+    app.get("/tags", verifyJWT, async (req, res) => {
       try {
         const tags = await db.collection("tags").find({}).toArray();
         res.send(tags);
