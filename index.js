@@ -50,8 +50,8 @@ const verifyAdmin = async (req, res, next) => {
     const user = await usersCollection.findOne({ email });
     if (user?.role !== "admin")
       return res.status(403).send({ error: "Forbidden" });
-    console.log("User email in verifyAdmin:", email);
-    console.log("User role in verifyAdmin:", user?.role);
+    // console.log("User email in verifyAdmin:", email);
+    // console.log("User role in verifyAdmin:", user?.role);
     next();
   } catch (err) {
     console.error("verifyAdmin error:", err);
@@ -488,6 +488,18 @@ async function run() {
         res.send({ announcements });
       } catch (error) {
         res.status(500).send({ error: "Failed to fetch announcements" });
+      }
+    });
+
+    // Add to your Express server
+    app.post("/announcements", verifyJWT, verifyAdmin, async (req, res) => {
+      try {
+        const announcement = req.body;
+        const result = await announcementsCollection.insertOne(announcement);
+        res.send(result);
+      } catch (error) {
+        console.error("Failed to post announcement", error);
+        res.status(500).send({ message: "Error posting announcement" });
       }
     });
 
