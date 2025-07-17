@@ -293,7 +293,11 @@ async function run() {
         });
 
         // 3. Enforce membership post limit
-        if (user.membership === "bronze" && userPostCount >= 5) {
+        if (
+          user.membership === "bronze" &&
+          !user.isMember &&
+          userPostCount >= 5
+        ) {
           return res
             .status(403)
             .send({ error: "Bronze members can only create up to 5 posts" });
@@ -629,6 +633,18 @@ async function run() {
         }
       }
     );
+
+    app.patch("/users/member/:email", async (req, res) => {
+      const email = req.params.email;
+      const updateDoc = {
+        $set: {
+          isMember: true,
+          membership: "gold",
+        },
+      };
+      const result = await usersCollection.updateOne({ email }, updateDoc);
+      res.send(result);
+    });
 
     // Get all reports with comment & post info
     app.get("/reports", verifyJWT, verifyAdmin, async (req, res) => {
