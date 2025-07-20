@@ -19,7 +19,7 @@ app.use(cookieParser());
 app.use(express.json());
 
 // Firebase Admin setup
-const serviceAccount = require("./firebase-adminsdk.json");
+const serviceAccount = require("./thinkhub_firebase_admin_sdk.json");
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
@@ -117,7 +117,7 @@ async function run() {
     reportsCollection = db.collection("reports");
     tagsCollection = db.collection("tags");
 
-    // get /posts?page=1&limit=5&sort=popular [public and private]
+    // get /posts [page,limit,sort]
     app.get("/posts", async (req, res) => {
       try {
         const page = parseInt(req.query.page) || 1;
@@ -129,10 +129,8 @@ async function run() {
         let sortOption = {};
 
         if (sortType === "popular") {
-          // Sort by upVote - downVote
           sortOption = { score: -1 };
         } else {
-          // Default: recent posts
           sortOption = { createdAt: -1 };
         }
 
@@ -173,7 +171,7 @@ async function run() {
           { $unwind: "$tags" },
           { $group: { _id: "$tags", count: { $sum: 1 } } },
           { $sort: { count: -1 } },
-          { $limit: 10 },
+          { $limit: 20 },
         ];
 
         const tags = await postsCollection.aggregate(pipeline).toArray();
@@ -195,7 +193,7 @@ async function run() {
         .sort({ createdAt: -1 })
         .toArray();
 
-      const total = posts.length; // <-- important
+      const total = posts.length;
 
       res.send({ posts, total });
     });
@@ -321,82 +319,150 @@ async function run() {
     //update after giving a vote on post
     app.patch("/posts/:id/vote", verifyJWT, async (req, res) => {
       const postId = req.params.id;
-      const { voteType } = req.body; // 'up' or 'down'
+      const { voteType } = req.body;
       const userEmail = req.user.email;
 
       try {
         const post = await postsCollection.findOne({
           _id: new ObjectId(postId),
         });
+
         if (!post) return res.status(404).send({ error: "Post not found" });
 
-        const isUpVoter = post.upVoters?.includes(userEmail);
-        const isDownVoter = post.downVoters?.includes(userEmail);
+        const alreadyUpvoted = post.upVoters?.includes(userEmail);
+        const alreadyDownvoted = post.downVoters?.includes(userEmail);
 
-        // Undo upvote
-        if (voteType === "up" && isUpVoter) {
-          await postsCollection.updateOne(
-            { _id: new ObjectId(postId) },
-            {
-              $inc: { upVote: -1 },
-              $pull: { upVoters: userEmail },
-            }
-          );
-          return res.send({ message: "Upvote removed" });
-        }
+        let update = {};
 
-        // Undo downvote
-        if (voteType === "down" && isDownVoter) {
-          await postsCollection.updateOne(
-            { _id: new ObjectId(postId) },
-            {
-              $inc: { downVote: -1 },
-              $pull: { downVoters: userEmail },
-            }
-          );
-          return res.send({ message: "Downvote removed" });
-        }
-
-        // Switch from down to up
-        if (voteType === "up" && isDownVoter) {
-          await postsCollection.updateOne(
-            { _id: new ObjectId(postId) },
-            {
+        if (voteType === "up") {
+          if (alreadyUpvoted) {
+            return res.status(403).send({ error: "Already upvoted" });
+          } else if (alreadyDownvoted) {
+            // Switch from downvote to upvote
+            update = {
               $inc: { upVote: 1, downVote: -1 },
               $push: { upVoters: userEmail },
               $pull: { downVoters: userEmail },
-            }
-          );
-          return res.send({ message: "Switched to upvote" });
-        }
-
-        // Switch from up to down
-        if (voteType === "down" && isUpVoter) {
-          await postsCollection.updateOne(
-            { _id: new ObjectId(postId) },
-            {
+            };
+          } else {
+            // First time upvoting
+            update = {
+              $inc: { upVote: 1 },
+              $push: { upVoters: userEmail },
+            };
+          }
+        } else if (voteType === "down") {
+          if (alreadyDownvoted) {
+            return res.status(403).send({ error: "Already downvoted" });
+          } else if (alreadyUpvoted) {
+            // Switch from upvote to downvote
+            update = {
               $inc: { downVote: 1, upVote: -1 },
               $push: { downVoters: userEmail },
               $pull: { upVoters: userEmail },
-            }
-          );
-          return res.send({ message: "Switched to downvote" });
+            };
+          } else {
+            // First time downvoting
+            update = {
+              $inc: { downVote: 1 },
+              $push: { downVoters: userEmail },
+            };
+          }
+        } else {
+          return res.status(400).send({ error: "Invalid vote type" });
         }
 
-        // First time vote
-        const update =
-          voteType === "up"
-            ? { $inc: { upVote: 1 }, $push: { upVoters: userEmail } }
-            : { $inc: { downVote: 1 }, $push: { downVoters: userEmail } };
+        const result = await postsCollection.updateOne(
+          { _id: new ObjectId(postId) },
+          update
+        );
 
-        await postsCollection.updateOne({ _id: new ObjectId(postId) }, update);
-
-        res.send({ message: "Vote added" });
+        res.send(result);
       } catch (err) {
         console.error(err);
         res.status(500).send({ error: "Vote failed" });
       }
     });
+
+    //[need to update this system(later || after a-12)]
+    // app.patch("/posts/:id/vote", verifyJWT, async (req, res) => {
+    //   const postId = req.params.id;
+    //   const { voteType } = req.body;
+    //   const userEmail = req.user.email;
+
+    //   try {
+    //     const post = await postsCollection.findOne({
+    //       _id: new ObjectId(postId),
+    //     });
+    //     if (!post) return res.status(404).send({ error: "Post not found" });
+
+    //     const isUpVoter = post.upVoters?.includes(userEmail);
+    //     const isDownVoter = post.downVoters?.includes(userEmail);
+
+    //     // Undo upvote
+    //     if (voteType === "up" && isUpVoter) {
+    //       await postsCollection.updateOne(
+    //         { _id: new ObjectId(postId) },
+    //         {
+    //           $inc: { upVote: -1 },
+    //           $pull: { upVoters: userEmail },
+    //         }
+    //       );
+    //       return res.send({ message: "Upvote removed" });
+    //     }
+
+    //     // Undo downvote
+    //     if (voteType === "down" && isDownVoter) {
+    //       await postsCollection.updateOne(
+    //         { _id: new ObjectId(postId) },
+    //         {
+    //           $inc: { downVote: -1 },
+    //           $pull: { downVoters: userEmail },
+    //         }
+    //       );
+    //       return res.send({ message: "Downvote removed" });
+    //     }
+
+    //     // Switch from down to up
+    //     if (voteType === "up" && isDownVoter) {
+    //       await postsCollection.updateOne(
+    //         { _id: new ObjectId(postId) },
+    //         {
+    //           $inc: { upVote: 1, downVote: -1 },
+    //           $push: { upVoters: userEmail },
+    //           $pull: { downVoters: userEmail },
+    //         }
+    //       );
+    //       return res.send({ message: "Switched to upvote" });
+    //     }
+
+    //     // Switch from up to down
+    //     if (voteType === "down" && isUpVoter) {
+    //       await postsCollection.updateOne(
+    //         { _id: new ObjectId(postId) },
+    //         {
+    //           $inc: { downVote: 1, upVote: -1 },
+    //           $push: { downVoters: userEmail },
+    //           $pull: { upVoters: userEmail },
+    //         }
+    //       );
+    //       return res.send({ message: "Switched to downvote" });
+    //     }
+
+    //     // First time vote
+    //     const update =
+    //       voteType === "up"
+    //         ? { $inc: { upVote: 1 }, $push: { upVoters: userEmail } }
+    //         : { $inc: { downVote: 1 }, $push: { downVoters: userEmail } };
+
+    //     await postsCollection.updateOne({ _id: new ObjectId(postId) }, update);
+
+    //     res.send({ message: "Vote added" });
+    //   } catch (err) {
+    //     console.error(err);
+    //     res.status(500).send({ error: "Vote failed" });
+    //   }
+    // });
 
     //delete a post
     app.delete("/posts/:id", verifyJWT, async (req, res) => {
@@ -530,12 +596,22 @@ async function run() {
     });
 
     //get logged in user.
-    app.get("/users/:email", async (req, res) => {
+    app.get("/users/:email", verifyJWT, async (req, res) => {
+      const requestedEmail = req.params.email;
+      const loggedInEmail = req.user.email;
+
+      if (requestedEmail !== loggedInEmail) {
+        return res.status(403).send({ error: "Forbidden: Access denied" });
+      }
+
       try {
-        const user = await usersCollection.findOne({ email: req.params.email });
+        const user = await usersCollection.findOne({ email: requestedEmail });
+        if (!user) {
+          return res.status(404).send({ error: "User not found" });
+        }
         res.send(user);
       } catch (err) {
-        res.status(500).send({ error: "User not found" });
+        res.status(500).send({ error: "Failed to fetch user" });
       }
     });
 
@@ -634,7 +710,7 @@ async function run() {
       }
     );
 
-    app.patch("/users/member/:email", async (req, res) => {
+    app.patch("/users/member/:email", verifyJWT, async (req, res) => {
       const email = req.params.email;
       const updateDoc = {
         $set: {
