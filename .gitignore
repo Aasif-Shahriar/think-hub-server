@@ -1,3 +1,4 @@
 node_modules
 .env
 thinkhub_firebase_admin_sdk.json
+.vercel

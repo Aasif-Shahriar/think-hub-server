@@ -19,7 +19,9 @@ app.use(cookieParser());
 app.use(express.json());
 
 // Firebase Admin setup
-const serviceAccount = require("./thinkhub_firebase_admin_sdk.json");
+// const serviceAccount = require("./thinkhub_firebase_admin_sdk.json");
+const decoded = Buffer.from(process.env.FIREBASE_PRIVATE_KEY, 'base64').toString('utf8')
+const serviceAccount = JSON.parse(decoded);
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
