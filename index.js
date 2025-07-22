@@ -11,7 +11,7 @@ const port = process.env.PORT || 5000;
 // middleware
 app.use(
   cors({
-    origin: ["http://localhost:5173"],
+    origin: ["http://localhost:5173", "https://think-hub.netlify.app"],
     credentials: true,
   })
 );
@@ -20,7 +20,10 @@ app.use(express.json());
 
 // Firebase Admin setup
 // const serviceAccount = require("./thinkhub_firebase_admin_sdk.json");
-const decoded = Buffer.from(process.env.FIREBASE_PRIVATE_KEY, 'base64').toString('utf8')
+const decoded = Buffer.from(
+  process.env.FIREBASE_PRIVATE_KEY,
+  "base64"
+).toString("utf8");
 const serviceAccount = JSON.parse(decoded);
 
 admin.initializeApp({
@@ -76,8 +79,8 @@ app.post("/jwt", async (req, res) => {
     res
       .cookie("token", token, {
         httpOnly: true,
-        secure: false, // Change to true in production with HTTPS
-        sameSite: "Lax",
+        secure: true, 
+        sameSite: "None",
       })
       .send({ success: true });
   } catch (error) {
@@ -90,7 +93,7 @@ app.post("/logout", (req, res) => {
   res
     .clearCookie("token", {
       httpOnly: true,
-      secure: true, // Same as when set
+      secure: true, 
       sameSite: "None",
     })
     .send({ success: true, message: "Logged out" });
