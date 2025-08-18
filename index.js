@@ -36,6 +36,8 @@ let announcementsCollection;
 let commentsCollection;
 let reportsCollection;
 let tagsCollection;
+let challengeCollections;
+let challengeParticipantsCollection;
 
 // JWT verification middleware
 const verifyJWT = (req, res, next) => {
@@ -79,7 +81,7 @@ app.post("/jwt", async (req, res) => {
     res
       .cookie("token", token, {
         httpOnly: true,
-        secure: true, 
+        secure: true,
         sameSite: "None",
       })
       .send({ success: true });
@@ -93,7 +95,7 @@ app.post("/logout", (req, res) => {
   res
     .clearCookie("token", {
       httpOnly: true,
-      secure: true, 
+      secure: false,
       sameSite: "None",
     })
     .send({ success: true, message: "Logged out" });
@@ -121,6 +123,8 @@ async function run() {
     commentsCollection = db.collection("comments");
     reportsCollection = db.collection("reports");
     tagsCollection = db.collection("tags");
+    challengeCollections = db.collection("challenges");
+    challengeParticipantsCollection = db.collection("challenge_participants");
 
     // get /posts [page,limit,sort]
     app.get("/posts", async (req, res) => {
@@ -201,6 +205,54 @@ async function run() {
       const total = posts.length;
 
       res.send({ posts, total });
+    });
+
+    // Get top voted posts (for featured section)
+    app.get("/posts/top-voted", async (req, res) => {
+      try {
+        const pipeline = [
+          {
+            $addFields: {
+              // Calculate score and engagement
+              score: { $subtract: ["$upVote", "$downVote"] },
+              engagement: {
+                $add: [
+                  { $subtract: ["$upVote", "$downVote"] }, // net votes
+                  { $size: "$commentsList" }, // comment count
+                ],
+              },
+            },
+          },
+          {
+            $sort: {
+              score: -1, // Primary sort by votes
+              engagement: -1, // Secondary by engagement
+              createdAt: -1, // Tertiary by recency
+            },
+          },
+          { $limit: 5 }, // Only get top 5
+          {
+            $project: {
+              // Only include needed fields
+              title: 1,
+              authorName: 1,
+              authorImage: 1,
+              upVote: 1,
+              downVote: 1,
+              score: 1,
+              tags: 1,
+              createdAt: 1,
+              commentCount: { $size: "$commentsList" },
+            },
+          },
+        ];
+
+        const topPosts = await postsCollection.aggregate(pipeline).toArray();
+        res.send(topPosts);
+      } catch (err) {
+        console.error("Failed to fetch top voted posts:", err);
+        res.status(500).send({ error: "Failed to fetch top posts" });
+      }
     });
 
     //get post details api.
@@ -620,6 +672,49 @@ async function run() {
       }
     });
 
+    app.get("/users/leaders", async (req, res) => {
+      try {
+        const pipeline = [
+          {
+            $group: {
+              _id: "$authorEmail",
+              name: { $first: "$authorName" },
+              avatar: { $first: "$authorImage" },
+              postCount: { $sum: 1 },
+              score: {
+                $sum: {
+                  $subtract: [
+                    { $ifNull: ["$upVote", 0] },
+                    { $ifNull: ["$downVote", 0] },
+                  ],
+                },
+              },
+              topTitle: { $first: "$title" }, // optional: for tooltip
+            },
+          },
+          { $sort: { score: -1, postCount: -1 } },
+          { $limit: 10 },
+          {
+            $project: {
+              _id: 0,
+              email: "$_id",
+              name: 1,
+              avatar: 1,
+              postCount: 1,
+              score: 1,
+              topTitle: 1,
+            },
+          },
+        ];
+
+        const leaders = await postsCollection.aggregate(pipeline).toArray();
+        res.json(leaders);
+      } catch (error) {
+        console.error("Failed to fetch leaders:", error);
+        res.status(500).json({ error: "Failed to fetch leaderboard" });
+      }
+    });
+
     //  GET role by email
     app.get("/users/:email/role", verifyJWT, async (req, res) => {
       const email = req.params.email;
@@ -878,6 +973,63 @@ async function run() {
         res.send({ totalUsers, totalPosts, totalComments });
       } catch (err) {
         res.status(500).send({ error: "Failed to fetch admin stats" });
+      }
+    });
+
+    // Add to your existing Express server
+    app.get("/challenges", async (req, res) => {
+      try {
+        const challenges = await db
+          .collection("challenges")
+          .find()
+          .sort({ createdAt: -1 }) // Newest first
+          .toArray();
+
+        res.json(challenges);
+      } catch (err) {
+        console.error("Failed to fetch challenges:", err);
+        res.status(500).json({ error: "Failed to fetch coding challenges" });
+      }
+    });
+
+    // Add to your existing Express server
+    app.patch("/challenges/:id/participate", verifyJWT, async (req, res) => {
+      try {
+        const challengeId = req.params.id;
+        const userId = req.user.email; // Using email as user identifier
+
+        // Check if user already participated
+        const alreadyParticipated = await db
+          .collection("challenge_participants")
+          .findOne({ challengeId, userId });
+
+        if (alreadyParticipated) {
+          return res.status(400).json({ message: "Already participated" });
+        }
+
+        // Record participation
+        await db.collection("challenge_participants").insertOne({
+          challengeId,
+          userId,
+          participatedAt: new Date(),
+        });
+
+        // Increment participation count
+        const result = await db
+          .collection("challenges")
+          .updateOne(
+            { _id: new ObjectId(challengeId) },
+            { $inc: { participants: 1 } }
+          );
+
+        if (result.modifiedCount === 0) {
+          return res.status(404).json({ error: "Challenge not found" });
+        }
+
+        res.json({ success: true });
+      } catch (err) {
+        console.error("Participation error:", err);
+        res.status(500).json({ error: "Failed to record participation" });
       }
     });
 
